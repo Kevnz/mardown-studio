@@ -68,8 +68,9 @@ final class BundledSchemeHandler: NSObject, WKURLSchemeHandler {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKScriptMessageHandler, WKUIDelegate {
     var window: NSWindow!
     var webView: WKWebView!
-    private var pendingOpenFilePath: String?
+    private var pendingOpenFilePaths: [String] = []
     private static let lastOpenedFilePathKey = "MarkdownStudioLastOpenedFilePath"
+    private static let openFilePathsKey = "MarkdownStudioOpenFilePaths"
     private static let lastOpenedFolderPathKey = "MarkdownStudioLastOpenedFolderPath"
 
     // Native NSToolbar Controls
@@ -99,14 +100,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKS
         return true
     }
 
-    // Support opening .md files via Finder "Open With" or Dock drop
+    // Support opening one or multiple .md files via Finder "Open With" or Dock drop
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
         if webView != nil && !webView.isLoading {
-            loadLocalFileIntoEditor(url: URL(fileURLWithPath: filename), sourceLabel: "Finder Open")
-        } else {
-            pendingOpenFilePath = filename
+            loadLocalFilesIntoEditor(urls: [URL(fileURLWithPath: filename)], sourceLabel: "Finder Open")
+        } else if !pendingOpenFilePaths.contains(filename) {
+            pendingOpenFilePaths.append(filename)
         }
         return true
+    }
+
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        if webView != nil && !webView.isLoading {
+            let urls = filenames.map { URL(fileURLWithPath: $0) }
+            loadLocalFilesIntoEditor(urls: urls, sourceLabel: "Finder Open")
+        } else {
+            for path in filenames where !pendingOpenFilePaths.contains(path) {
+                pendingOpenFilePaths.append(path)
+            }
+        }
+        sender.reply(toOpenOrPrint: .success)
     }
 
     private func setupWindowAndWebView() {
@@ -162,17 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKS
     }
 
     private func restoreInitialDocumentIfNeeded() {
-        // 1. If launched with a specific file from Finder / Dock, open that file first
-        if let pending = pendingOpenFilePath {
-            pendingOpenFilePath = nil
-            let pendingURL = URL(fileURLWithPath: pending)
-            if FileManager.default.fileExists(atPath: pendingURL.path) {
-                loadLocalFileIntoEditor(url: pendingURL, sourceLabel: "Finder Open")
-                return
-            }
-        }
-
-        // 2. If a folder was previously opened, restore the folder sidebar list
+        // 1. If a folder was previously opened, restore the folder files into the sidebar
         if let lastFolder = UserDefaults.standard.string(forKey: Self.lastOpenedFolderPathKey) {
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: lastFolder, isDirectory: &isDir), isDir.boolValue {
@@ -180,11 +183,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKS
             }
         }
 
-        // 3. Reopen the last opened file if it still exists on disk
+        // 2. Collect all previously open files + last opened file + any Finder pending files
+        var restoredPaths = UserDefaults.standard.stringArray(forKey: Self.openFilePathsKey) ?? []
         if let lastPath = UserDefaults.standard.string(forKey: Self.lastOpenedFilePathKey),
-           FileManager.default.fileExists(atPath: lastPath) {
-            let fileURL = URL(fileURLWithPath: lastPath)
-            loadLocalFileIntoEditor(url: fileURL, sourceLabel: "Restored Last File")
+           !restoredPaths.contains(lastPath) {
+            restoredPaths.append(lastPath)
+        }
+        for pending in pendingOpenFilePaths where !restoredPaths.contains(pending) {
+            restoredPaths.append(pending)
+        }
+
+        let preferredActivePath = pendingOpenFilePaths.last
+            ?? UserDefaults.standard.string(forKey: Self.lastOpenedFilePathKey)
+        pendingOpenFilePaths.removeAll()
+
+        let existingURLs = restoredPaths
+            .filter { FileManager.default.fileExists(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
+
+        if !existingURLs.isEmpty {
+            loadLocalFilesIntoEditor(
+                urls: existingURLs,
+                sourceLabel: "Restored Last File",
+                activatePath: preferredActivePath
+            )
         }
     }
 
@@ -409,6 +431,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKS
                 let label = (body["sourceLabel"] as? String) ?? "macOS Folder"
                 loadLocalFileIntoEditor(url: URL(fileURLWithPath: path), sourceLabel: label)
             }
+        case "activeFileChanged":
+            let isDirty = (body["isDirty"] as? Bool) ?? false
+            let fileName = (body["fileName"] as? String) ?? "welcome.md"
+            let stats = (body["stats"] as? String) ?? "Markdown Studio"
+            window.isDocumentEdited = isDirty
+            window.title = fileName
+            window.subtitle = stats
+            if let path = body["path"] as? String, !path.isEmpty {
+                window.representedURL = URL(fileURLWithPath: path)
+                UserDefaults.standard.set(path, forKey: Self.lastOpenedFilePathKey)
+            } else {
+                window.representedURL = nil
+            }
+        case "openFilesChanged":
+            if let paths = body["paths"] as? [String] {
+                UserDefaults.standard.set(paths, forKey: Self.openFilePathsKey)
+            }
+            if let activePath = body["activePath"] as? String, !activePath.isEmpty {
+                UserDefaults.standard.set(activePath, forKey: Self.lastOpenedFilePathKey)
+            }
         case "saveFile":
             let content = (body["content"] as? String) ?? ""
             let existingPath = body["path"] as? String
@@ -446,10 +488,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKS
     // MARK: - Native File & Folder Dialogs (NSOpenPanel / NSSavePanel)
     @objc func promptOpenFile() {
         let panel = NSOpenPanel()
-        panel.title = "Open Markdown Document"
+        panel.title = "Open Markdown Documents"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         var allowed: [UTType] = [.plainText]
         if let mdType = UTType(filenameExtension: "md") {
             allowed.insert(mdType, at: 0)
@@ -460,8 +502,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKS
         panel.allowedContentTypes = allowed
 
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.loadLocalFileIntoEditor(url: url, sourceLabel: "macOS Native File")
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            self?.loadLocalFilesIntoEditor(
+                urls: panel.urls,
+                sourceLabel: "macOS Native File",
+                activatePath: panel.urls.first?.path
+            )
         }
     }
 
@@ -479,19 +525,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKS
     }
 
     private func loadLocalFileIntoEditor(url: URL, sourceLabel: String) {
-        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return }
-        window.representedURL = url
-        window.title = url.lastPathComponent
-        NSDocumentController.shared.noteNewRecentDocumentURL(url)
-        UserDefaults.standard.set(url.path, forKey: Self.lastOpenedFilePathKey)
+        loadLocalFilesIntoEditor(urls: [url], sourceLabel: sourceLabel, activatePath: url.path)
+    }
 
-        let payload: [String: Any] = [
-            "name": url.lastPathComponent,
-            "path": url.path,
-            "content": content,
+    private func loadLocalFilesIntoEditor(urls: [URL], sourceLabel: String, activatePath: String? = nil) {
+        var filePayloads: [[String: Any]] = []
+        var openPaths = UserDefaults.standard.stringArray(forKey: Self.openFilePathsKey) ?? []
+
+        for url in urls {
+            guard let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            if !openPaths.contains(url.path) {
+                openPaths.append(url.path)
+            }
+            filePayloads.append([
+                "name": url.lastPathComponent,
+                "path": url.path,
+                "content": content,
+                "sourceLabel": sourceLabel
+            ])
+        }
+
+        guard !filePayloads.isEmpty else { return }
+        UserDefaults.standard.set(openPaths, forKey: Self.openFilePathsKey)
+
+        let targetPath = activatePath ?? (filePayloads.first?["path"] as? String)
+        if let activePath = targetPath {
+            let activeURL = URL(fileURLWithPath: activePath)
+            window.representedURL = activeURL
+            window.title = activeURL.lastPathComponent
+            UserDefaults.standard.set(activePath, forKey: Self.lastOpenedFilePathKey)
+        }
+
+        var payload: [String: Any] = [
+            "files": filePayloads,
             "sourceLabel": sourceLabel
         ]
-        invokeJS("window.markdownStudio.loadNativeFile", with: payload)
+        if let activePath = targetPath {
+            payload["activatePath"] = activePath
+        }
+        invokeJS("window.markdownStudio.loadNativeFiles", with: payload)
     }
 
     private func loadLocalFolderIntoSidebar(folderURL: URL, autoSelectFirst: Bool = true) {

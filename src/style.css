@@ -163,19 +163,8 @@
   }
 
   body {
-    display: grid;
-    grid-template-rows: auto 1fr auto;
-  }
-
-  /* When running inside the native macOS AppKit NSToolbar window, hide the web fallback header */
-  html.is-native-macos {
-    & .app-header {
-      display: none;
-    }
-
-    & body {
-      grid-template-rows: 1fr auto;
-    }
+    display: flex;
+    flex-direction: column;
   }
 
   button, input, textarea {
@@ -185,20 +174,26 @@
 }
 
 @layer components {
-  /* Native-Styled Unified Header Bar (Web Mode & Fallback) */
+  /* Native-Styled Unified Header Bar (Locked Height) */
   .app-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    min-block-size: 46px;
-    padding-block: 6px;
+    block-size: 40px;
+    min-block-size: 40px;
+    max-block-size: 40px;
+    flex: 0 0 40px;
+    padding-block: 0;
     padding-inline: 14px;
+    box-sizing: border-box;
     background-color: var(--bg-toolbar);
     backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     border-block-end: 1px solid var(--border-default);
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
     user-select: none;
   }
 
@@ -387,6 +382,7 @@
   /* Main Dual-Pane Workspace */
   .workspace {
     display: flex;
+    flex: 1 1 0%;
     min-block-size: 0;
     block-size: 100%;
     overflow: hidden;
@@ -414,7 +410,11 @@
     align-items: center;
     justify-content: space-between;
     block-size: 32px;
-    padding-inline: 12px;
+    min-block-size: 32px;
+    max-block-size: 32px;
+    flex: 0 0 32px;
+    box-sizing: border-box;
+    padding-inline: 10px 8px;
     border-block-end: 1px solid var(--border-default);
 
     & h2 {
@@ -425,6 +425,34 @@
       letter-spacing: 0.05em;
       color: var(--fg-muted);
     }
+  }
+
+  .sidebar-title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sidebar-count-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 18px;
+    block-size: 16px;
+    padding-inline: 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    background-color: var(--bg-elevated);
+    color: var(--fg-muted);
+    border: 1px solid var(--border-default);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sidebar-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
   }
 
   .file-list {
@@ -439,34 +467,114 @@
     }
   }
 
+  .file-item-row {
+    display: flex;
+    align-items: center;
+    border-radius: 6px;
+    padding-inline-end: 4px;
+    transition: background-color 0.1s ease;
+
+    &:hover {
+      background-color: var(--bg-elevated);
+    }
+
+    &[data-active="true"] {
+      background-color: var(--accent-emphasis);
+      color: #ffffff;
+
+      & .file-item-btn {
+        color: #ffffff;
+        font-weight: 500;
+      }
+
+      & .file-item-icon {
+        color: rgba(255, 255, 255, 0.9);
+      }
+
+      & .file-item-dirty {
+        background-color: #ffffff;
+      }
+
+      & .file-item-close {
+        color: rgba(255, 255, 255, 0.85);
+
+        &:hover {
+          background-color: rgba(255, 255, 255, 0.2);
+          color: #ffffff;
+        }
+      }
+    }
+  }
+
   .file-item-btn {
     display: flex;
     align-items: center;
     gap: 7px;
-    inline-size: 100%;
+    flex: 1;
+    min-inline-size: 0;
     text-align: start;
     background: transparent;
     border: none;
-    padding-block: 5px;
-    padding-inline: 9px;
+    padding-block: 6px;
+    padding-inline: 8px 4px;
     border-radius: 6px;
     font-size: 12.5px;
     font-family: var(--font-sans);
     color: var(--fg-default);
     cursor: pointer;
     overflow: hidden;
+  }
+
+  .file-item-icon {
+    flex-shrink: 0;
+    color: var(--accent-emphasis);
+  }
+
+  .file-item-name {
+    flex: 1;
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
 
-    &:hover:not(:disabled) {
-      background-color: var(--bg-elevated);
+  .file-item-dirty {
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background-color: var(--color-warning);
+    flex-shrink: 0;
+  }
+
+  .file-item-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 20px;
+    block-size: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity 0.1s ease, background-color 0.1s ease, color 0.1s ease;
+
+    &:hover {
+      background-color: var(--bg-control);
+      color: var(--fg-default);
     }
 
-    &[aria-current="true"] {
-      background-color: var(--accent-emphasis);
-      color: #ffffff;
-      font-weight: 500;
+    &:focus-visible {
+      opacity: 1;
+      outline: 2px solid var(--accent-emphasis);
     }
+  }
+
+  .file-item-row:hover .file-item-close,
+  .file-item-row[data-active="true"] .file-item-close {
+    opacity: 1;
   }
 
   /* Panes */
@@ -496,13 +604,16 @@
     justify-content: space-between;
     gap: 8px;
     block-size: 32px;
+    min-block-size: 32px;
+    max-block-size: 32px;
+    flex: 0 0 32px;
+    box-sizing: border-box;
     padding-inline: 12px;
     background-color: var(--bg-subtle);
     border-block-end: 1px solid var(--border-default);
     font-size: 11.5px;
     color: var(--fg-muted);
     user-select: none;
-    flex-shrink: 0;
   }
 
   .pane-breadcrumb {
@@ -608,6 +719,7 @@
       & .pane-header {
         flex: 1;
         block-size: auto;
+        max-block-size: none;
         flex-direction: column;
         justify-content: flex-start;
         padding-block: 10px;
@@ -664,6 +776,7 @@
       & .pane-header {
         flex: 1;
         block-size: auto;
+        max-block-size: none;
         flex-direction: column;
         justify-content: flex-start;
         padding-block: 10px;
@@ -810,6 +923,10 @@
     align-items: center;
     justify-content: space-between;
     block-size: 25px;
+    min-block-size: 25px;
+    max-block-size: 25px;
+    flex: 0 0 25px;
+    box-sizing: border-box;
     padding-inline: 14px;
     background-color: var(--bg-subtle);
     border-block-start: 1px solid var(--border-default);
