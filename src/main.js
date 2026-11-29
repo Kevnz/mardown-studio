@@ -30,6 +30,8 @@ const btnThemeToggle = document.getElementById('btn-theme-toggle');
 
 const fileSidebar = document.getElementById('file-sidebar');
 const fileList = document.getElementById('file-list');
+const openFilesCount = document.getElementById('open-files-count');
+const btnNewFileSidebar = document.getElementById('btn-new-file-sidebar');
 const btnCloseSidebar = document.getElementById('btn-close-sidebar');
 const btnToggleSidebar = document.getElementById('btn-toggle-sidebar');
 
@@ -49,8 +51,24 @@ let currentFileHandle = null;
 let currentNativeFilePath = null;
 let currentFileName = 'welcome.md';
 let isDirty = false;
-let directoryFiles = []; // Array of { name, path, loadText: async () => string, handle? }
-let activeFileIndex = -1;
+/**
+ * Collection of all currently open Markdown files shown in the left sidebar:
+ * Array<{
+ *   id: string,
+ *   name: string,
+ *   content: string | null,
+ *   sourceLabel: string,
+ *   nativePath: string | null,
+ *   handle: FileSystemFileHandle | null,
+ *   loadText: (() => Promise<string>) | null,
+ *   isDirty: boolean,
+ *   scrollTop: number,
+ *   isInitialDemo?: boolean
+ * }>
+ */
+let openFiles = [];
+let activeFileId = null;
+let untitledCounter = 1;
 let renderTimer = null;
 let mermaidCounter = 0;
 
@@ -273,12 +291,14 @@ async function renderMarkdown() {
 function scheduleRender() {
   clearTimeout(renderTimer);
   renderTimer = setTimeout(() => {
+    syncActiveBufferState();
     saveLastOpenedToStorage(
       currentFileName,
       editor.value,
       fileSourceType.textContent,
       currentNativeFilePath
     );
+    saveOpenFilesSessionToStorage();
     renderMarkdown();
   }, 120);
 }
@@ -334,6 +354,11 @@ function updateStatsAndLineNumbers(text) {
 function setDirty(dirty) {
   isDirty = dirty;
   dirtyIndicator.hidden = !dirty;
+  const activeEntry = openFiles.find((f) => f.id === activeFileId);
+  if (activeEntry && activeEntry.isDirty !== dirty) {
+    activeEntry.isDirty = dirty;
+    renderOpenFilesSidebar();
+  }
   sendNativeMessage('documentEdited', {
     isDirty: dirty,
     fileName: currentFileName,
@@ -342,6 +367,7 @@ function setDirty(dirty) {
 }
 
 const LAST_OPENED_STORAGE_KEY = 'markdown-studio:last-opened-doc';
+const OPEN_FILES_STORAGE_KEY = 'markdown-studio:open-files-session';
 
 function saveLastOpenedToStorage(name, content, sourceLabel, nativePath = null) {
   try {
@@ -370,46 +396,374 @@ function loadLastOpenedFromStorage() {
   return null;
 }
 
-function syncSidebarSelectionByPathOrName(nativePath, name) {
-  if (!directoryFiles.length) return;
-  Array.from(fileList.querySelectorAll('.file-item-btn')).forEach((btn, idx) => {
-    const item = directoryFiles[idx];
-    const isMatch =
-      (nativePath && item.nativePath === nativePath) || (!nativePath && item.name === name);
-    if (isMatch) {
-      activeFileIndex = idx;
-      btn.setAttribute('aria-current', 'true');
-    } else {
-      btn.removeAttribute('aria-current');
-    }
+function syncActiveBufferState() {
+  const activeEntry = openFiles.find((f) => f.id === activeFileId);
+  if (!activeEntry) return;
+  activeEntry.content = editor.value;
+  activeEntry.isDirty = isDirty;
+  activeEntry.scrollTop = editor.scrollTop;
+}
+
+function notifyNativeOpenFiles() {
+  const nativePaths = openFiles.map((f) => f.nativePath).filter(Boolean);
+  sendNativeMessage('openFilesChanged', {
+    paths: nativePaths,
+    activePath: currentNativeFilePath
   });
 }
 
-function setDocument(name, content, sourceLabel = 'Local file', handle = null, nativePath = null) {
-  currentFileName = name;
-  currentFileHandle = handle;
-  currentNativeFilePath = nativePath;
-  filenameBadge.textContent = name;
-  fileSourceType.textContent = sourceLabel;
-  editor.value = content;
-  editor.scrollTop = 0;
+function saveOpenFilesSessionToStorage() {
+  try {
+    syncActiveBufferState();
+    const serializable = openFiles
+      .filter((f) => typeof f.content === 'string')
+      .map((f) => ({
+        id: f.id,
+        name: f.name,
+        content: f.content,
+        sourceLabel: f.sourceLabel,
+        nativePath: f.nativePath || null,
+        isDirty: Boolean(f.isDirty),
+        isInitialDemo: Boolean(f.isInitialDemo)
+      }));
+    localStorage.setItem(
+      OPEN_FILES_STORAGE_KEY,
+      JSON.stringify({
+        activeFileId,
+        files: serializable,
+        updatedAt: Date.now()
+      })
+    );
+  } catch (_) {}
+}
+
+function loadOpenFilesSessionFromStorage() {
+  try {
+    const raw = localStorage.getItem(OPEN_FILES_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.files) && parsed.files.length > 0) {
+      return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function makeFileId(name, nativePath = null) {
+  if (nativePath) return `path:${nativePath}`;
+  return `doc:${name}`;
+}
+
+function renderOpenFilesSidebar() {
+  if (openFilesCount) {
+    openFilesCount.textContent = String(openFiles.length);
+  }
+  fileList.replaceChildren();
+
+  if (openFiles.length === 0) {
+    const emptyLi = document.createElement('li');
+    emptyLi.textContent = 'No open files';
+    emptyLi.style.padding = '8px';
+    emptyLi.style.color = 'var(--fg-muted)';
+    fileList.appendChild(emptyLi);
+    return;
+  }
+
+  openFiles.forEach((item) => {
+    const isActive = item.id === activeFileId;
+    const li = document.createElement('li');
+    li.className = 'file-item-row';
+    if (isActive) {
+      li.dataset.active = 'true';
+    }
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'file-item-btn';
+    btn.title = item.nativePath || item.name;
+    if (isActive) {
+      btn.setAttribute('aria-current', 'true');
+    }
+
+    const iconNS = 'http://www.w3.org/2000/svg';
+    const iconSvg = document.createElementNS(iconNS, 'svg');
+    iconSvg.setAttribute('width', '13');
+    iconSvg.setAttribute('height', '13');
+    iconSvg.setAttribute('viewBox', '0 0 24 24');
+    iconSvg.setAttribute('fill', 'none');
+    iconSvg.setAttribute('stroke', 'currentColor');
+    iconSvg.setAttribute('stroke-width', '1.9');
+    iconSvg.setAttribute('stroke-linecap', 'round');
+    iconSvg.setAttribute('stroke-linejoin', 'round');
+    iconSvg.setAttribute('aria-hidden', 'true');
+    iconSvg.classList.add('file-item-icon');
+    const pathEl = document.createElementNS(iconNS, 'path');
+    pathEl.setAttribute('d', 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z');
+    const polyEl = document.createElementNS(iconNS, 'polyline');
+    polyEl.setAttribute('points', '14 2 14 8 20 8');
+    iconSvg.append(pathEl, polyEl);
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'file-item-name';
+    nameSpan.textContent = item.name;
+
+    btn.append(iconSvg, nameSpan);
+
+    if (item.isDirty) {
+      const dirtyDot = document.createElement('span');
+      dirtyDot.className = 'file-item-dirty';
+      dirtyDot.title = 'Unsaved changes';
+      btn.appendChild(dirtyDot);
+    }
+
+    btn.addEventListener('click', () => {
+      activateOpenFile(item.id);
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'file-item-close';
+    closeBtn.title = `Close ${item.name}`;
+    closeBtn.setAttribute('aria-label', `Close ${item.name}`);
+    const closeSvg = document.createElementNS(iconNS, 'svg');
+    closeSvg.setAttribute('width', '11');
+    closeSvg.setAttribute('height', '11');
+    closeSvg.setAttribute('viewBox', '0 0 24 24');
+    closeSvg.setAttribute('fill', 'none');
+    closeSvg.setAttribute('stroke', 'currentColor');
+    closeSvg.setAttribute('stroke-width', '2.2');
+    closeSvg.setAttribute('stroke-linecap', 'round');
+    closeSvg.setAttribute('stroke-linejoin', 'round');
+    closeSvg.setAttribute('aria-hidden', 'true');
+    const line1 = document.createElementNS(iconNS, 'line');
+    line1.setAttribute('x1', '18');
+    line1.setAttribute('y1', '6');
+    line1.setAttribute('x2', '6');
+    line1.setAttribute('y2', '18');
+    const line2 = document.createElementNS(iconNS, 'line');
+    line2.setAttribute('x1', '6');
+    line2.setAttribute('y1', '6');
+    line2.setAttribute('x2', '18');
+    line2.setAttribute('y2', '18');
+    closeSvg.append(line1, line2);
+    closeBtn.appendChild(closeSvg);
+
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeOpenFile(item.id);
+    });
+
+    li.append(btn, closeBtn);
+    fileList.appendChild(li);
+  });
+}
+
+async function activateOpenFile(targetId) {
+  if (activeFileId && activeFileId !== targetId) {
+    syncActiveBufferState();
+  }
+
+  const entry = openFiles.find((f) => f.id === targetId);
+  if (!entry) return;
+
+  activeFileId = entry.id;
+
+  // Lazy-load content from disk if this entry was added from a folder listing
+  if (entry.content === null) {
+    if (entry.nativePath && isNativeMacApp()) {
+      renderOpenFilesSidebar();
+      sendNativeMessage('readFileAtPath', {
+        path: entry.nativePath,
+        sourceLabel: entry.sourceLabel
+      });
+      return;
+    }
+    if (entry.loadText) {
+      entry.content = await entry.loadText();
+    } else {
+      entry.content = '';
+    }
+  }
+
+  currentFileName = entry.name;
+  currentFileHandle = entry.handle || null;
+  currentNativeFilePath = entry.nativePath || null;
+  filenameBadge.textContent = entry.name;
+  fileSourceType.textContent = entry.sourceLabel || 'Local file';
+  editor.value = entry.content;
+  editor.scrollTop = entry.scrollTop || 0;
   previewContainer.scrollTop = 0;
-  setDirty(false);
-  saveLastOpenedToStorage(name, content, sourceLabel, nativePath);
-  syncSidebarSelectionByPathOrName(nativePath, name);
+  isDirty = Boolean(entry.isDirty);
+  dirtyIndicator.hidden = !isDirty;
+
+  renderOpenFilesSidebar();
+  saveLastOpenedToStorage(entry.name, entry.content, entry.sourceLabel, entry.nativePath);
+  saveOpenFilesSessionToStorage();
+  notifyNativeOpenFiles();
+  sendNativeMessage('activeFileChanged', {
+    fileName: entry.name,
+    path: entry.nativePath,
+    isDirty: Boolean(entry.isDirty),
+    stats: getFormattedStats(entry.content)
+  });
   renderMarkdown();
+}
+
+/**
+ * Adds or updates one or more files in the open files list on the left sidebar
+ * and activates the target file.
+ */
+function openOrUpdateFiles(
+  entries,
+  { activateId = null, replaceCleanInitialDemo = false, showSidebar = true } = {}
+) {
+  if (!Array.isArray(entries) || entries.length === 0) return;
+
+  syncActiveBufferState();
+
+  if (
+    replaceCleanInitialDemo &&
+    openFiles.length === 1 &&
+    openFiles[0].isInitialDemo &&
+    !openFiles[0].isDirty
+  ) {
+    openFiles = [];
+    activeFileId = null;
+  }
+
+  let firstAddedOrMatchedId = null;
+
+  entries.forEach((raw) => {
+    const id = raw.id || makeFileId(raw.name, raw.nativePath);
+    if (!firstAddedOrMatchedId) {
+      firstAddedOrMatchedId = id;
+    }
+
+    const existing = openFiles.find(
+      (f) => f.id === id || (raw.nativePath && f.nativePath === raw.nativePath)
+    );
+
+    if (existing) {
+      existing.id = id;
+      existing.name = raw.name;
+      if (typeof raw.content === 'string') {
+        existing.content = raw.content;
+        existing.isDirty = Boolean(raw.isDirty);
+      }
+      if (raw.sourceLabel) existing.sourceLabel = raw.sourceLabel;
+      if (raw.handle !== undefined) existing.handle = raw.handle;
+      if (raw.nativePath !== undefined) existing.nativePath = raw.nativePath;
+      if (raw.loadText !== undefined) existing.loadText = raw.loadText;
+      if (! raw.isInitialDemo) existing.isInitialDemo = false;
+    } else {
+      openFiles.push({
+        id,
+        name: raw.name,
+        content: typeof raw.content === 'string' ? raw.content : null,
+        sourceLabel: raw.sourceLabel || 'Local file',
+        nativePath: raw.nativePath || null,
+        handle: raw.handle || null,
+        loadText: raw.loadText || null,
+        isDirty: Boolean(raw.isDirty),
+        scrollTop: 0,
+        isInitialDemo: Boolean(raw.isInitialDemo)
+      });
+    }
+  });
+
+  if (showSidebar) {
+    fileSidebar.hidden = false;
+  }
+
+  const targetToActivate = activateId || firstAddedOrMatchedId || openFiles[0]?.id;
+  if (targetToActivate) {
+    activateOpenFile(targetToActivate);
+  } else {
+    renderOpenFilesSidebar();
+  }
+}
+
+function closeOpenFile(targetId) {
+  const index = openFiles.findIndex((f) => f.id === targetId);
+  if (index === -1) return;
+
+  const wasActive = activeFileId === targetId;
+  openFiles.splice(index, 1);
+
+  if (openFiles.length === 0) {
+    createNewUntitledDocument();
+    return;
+  }
+
+  if (wasActive) {
+    const nextIndex = Math.min(index, openFiles.length - 1);
+    activeFileId = null;
+    activateOpenFile(openFiles[nextIndex].id);
+  } else {
+    renderOpenFilesSidebar();
+    saveOpenFilesSessionToStorage();
+    notifyNativeOpenFiles();
+  }
+}
+
+function createNewUntitledDocument() {
+  const existingNames = new Set(openFiles.map((f) => f.name.toLowerCase()));
+  let candidate = 'untitled.md';
+  while (existingNames.has(candidate.toLowerCase())) {
+    untitledCounter += 1;
+    candidate = `untitled-${untitledCounter}.md`;
+  }
+  const id = `doc:${candidate}:${Date.now()}`;
+  openOrUpdateFiles(
+    [
+      {
+        id,
+        name: candidate,
+        content: `# ${candidate.replace(/\.md$/i, '')}\n\n`,
+        sourceLabel: 'New Document',
+        nativePath: null,
+        handle: null
+      }
+    ],
+    { activateId: id, showSidebar: true }
+  );
+}
+
+function setDocument(
+  name,
+  content,
+  sourceLabel = 'Local file',
+  handle = null,
+  nativePath = null,
+  isInitialDemo = false
+) {
+  const id = makeFileId(name, nativePath);
+  openOrUpdateFiles(
+    [
+      {
+        id,
+        name,
+        content,
+        sourceLabel,
+        handle,
+        nativePath,
+        isInitialDemo
+      }
+    ],
+    { activateId: id, showSidebar: true }
+  );
 }
 
 // --- Local File Reading & Saving ---
 
-// 1. Open Single Local File
+// 1. Open One or Multiple Local Markdown Files
 btnOpenFile.addEventListener('click', async () => {
   if (sendNativeMessage('openFile')) {
     return;
   }
   if ('showOpenFilePicker' in window) {
     try {
-      const [handle] = await window.showOpenFilePicker({
+      const handles = await window.showOpenFilePicker({
         types: [
           {
             description: 'Markdown Documents',
@@ -419,11 +773,27 @@ btnOpenFile.addEventListener('click', async () => {
             }
           }
         ],
-        multiple: false
+        multiple: true
       });
-      const file = await handle.getFile();
-      const content = await file.text();
-      setDocument(file.name, content, 'File System Access API', handle);
+      if (!handles || handles.length === 0) return;
+      const loadedEntries = [];
+      for (const handle of handles) {
+        const file = await handle.getFile();
+        const content = await file.text();
+        loadedEntries.push({
+          id: makeFileId(file.name, null),
+          name: file.name,
+          content,
+          sourceLabel: 'File System Access API',
+          handle,
+          nativePath: null
+        });
+      }
+      openOrUpdateFiles(loadedEntries, {
+        activateId: loadedEntries[0].id,
+        replaceCleanInitialDemo: true,
+        showSidebar: true
+      });
       return;
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -433,10 +803,25 @@ btnOpenFile.addEventListener('click', async () => {
 });
 
 fileInput.addEventListener('change', async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  const content = await file.text();
-  setDocument(file.name, content, 'Local File Input', null);
+  const files = Array.from(e.target.files || []);
+  if (files.length === 0) return;
+  const loadedEntries = [];
+  for (const file of files) {
+    const content = await file.text();
+    loadedEntries.push({
+      id: makeFileId(file.name, null),
+      name: file.name,
+      content,
+      sourceLabel: 'Local File Input',
+      handle: null,
+      nativePath: null
+    });
+  }
+  openOrUpdateFiles(loadedEntries, {
+    activateId: loadedEntries[0].id,
+    replaceCleanInitialDemo: true,
+    showSidebar: true
+  });
   fileInput.value = '';
 });
 
@@ -452,8 +837,12 @@ btnOpenFolder.addEventListener('click', async () => {
       for await (const entry of dirHandle.values()) {
         if (entry.kind === 'file' && /\.(md|markdown|mdx|txt)$/i.test(entry.name)) {
           entries.push({
+            id: `folder:${dirHandle.name}/${entry.name}`,
             name: entry.name,
+            content: null,
+            sourceLabel: `Folder: ${dirHandle.name}`,
             handle: entry,
+            nativePath: null,
             loadText: async () => {
               const f = await entry.getFile();
               return f.text();
@@ -462,7 +851,11 @@ btnOpenFolder.addEventListener('click', async () => {
         }
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
-      populateFileSidebar(entries, `Folder: ${dirHandle.name}`);
+      openOrUpdateFiles(entries, {
+        activateId: entries[0]?.id,
+        replaceCleanInitialDemo: true,
+        showSidebar: true
+      });
       return;
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -476,74 +869,34 @@ folderInput.addEventListener('change', (e) => {
     /\.(md|markdown|mdx|txt)$/i.test(f.name)
   );
   files.sort((a, b) => a.name.localeCompare(b.name));
-  const entries = files.map((file) => ({
-    name: file.webkitRelativePath || file.name,
-    handle: null,
-    loadText: () => file.text()
-  }));
-  populateFileSidebar(entries, 'Local Folder');
+  const entries = files.map((file) => {
+    const displayName = file.webkitRelativePath || file.name;
+    return {
+      id: `folder:${displayName}`,
+      name: displayName,
+      content: null,
+      sourceLabel: 'Local Folder',
+      handle: null,
+      nativePath: null,
+      loadText: () => file.text()
+    };
+  });
+  openOrUpdateFiles(entries, {
+    activateId: entries[0]?.id,
+    replaceCleanInitialDemo: true,
+    showSidebar: true
+  });
   folderInput.value = '';
 });
-
-function populateFileSidebar(entries, sourceLabel, autoSelectFirst = true) {
-  directoryFiles = entries;
-  fileList.replaceChildren();
-
-  if (entries.length === 0) {
-    const emptyLi = document.createElement('li');
-    emptyLi.textContent = 'No .md files found';
-    emptyLi.style.padding = '8px';
-    emptyLi.style.color = 'var(--fg-muted)';
-    fileList.appendChild(emptyLi);
-    fileSidebar.hidden = false;
-    return;
-  }
-
-  entries.forEach((item, index) => {
-    const li = document.createElement('li');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'file-item-btn';
-    btn.textContent = item.name;
-    btn.addEventListener('click', () => selectSidebarFile(index, sourceLabel));
-    li.appendChild(btn);
-    fileList.appendChild(li);
-  });
-
-  fileSidebar.hidden = false;
-  if (autoSelectFirst) {
-    selectSidebarFile(0, sourceLabel);
-  } else {
-    syncSidebarSelectionByPathOrName(currentNativeFilePath, currentFileName);
-  }
-}
-
-async function selectSidebarFile(index, sourceLabel) {
-  const item = directoryFiles[index];
-  if (!item) return;
-  activeFileIndex = index;
-
-  Array.from(fileList.querySelectorAll('.file-item-btn')).forEach((btn, idx) => {
-    if (idx === index) {
-      btn.setAttribute('aria-current', 'true');
-    } else {
-      btn.removeAttribute('aria-current');
-    }
-  });
-
-  if (item.nativePath && isNativeMacApp()) {
-    sendNativeMessage('readFileAtPath', { path: item.nativePath, sourceLabel });
-    return;
-  }
-
-  const text = await item.loadText();
-  setDocument(item.name, text, sourceLabel, item.handle);
-}
 
 function toggleSidebarVisibility() {
   fileSidebar.hidden = !fileSidebar.hidden;
   requestAnimationFrame(() => rebuildScrollSyncMap());
 }
+
+btnNewFileSidebar?.addEventListener('click', () => {
+  createNewUntitledDocument();
+});
 
 btnCloseSidebar.addEventListener('click', () => {
   fileSidebar.hidden = true;
@@ -637,14 +990,33 @@ editorDropzone.addEventListener('drop', async (e) => {
   e.preventDefault();
   dropOverlay.hidden = true;
 
-  const item = e.dataTransfer?.items?.[0];
-  if (item && 'getAsFileSystemHandle' in item) {
+  const loadedEntries = [];
+  const items = Array.from(e.dataTransfer?.items || []);
+
+  if (items.length > 0 && 'getAsFileSystemHandle' in items[0]) {
     try {
-      const handle = await item.getAsFileSystemHandle();
-      if (handle && handle.kind === 'file') {
-        const file = await handle.getFile();
-        const text = await file.text();
-        setDocument(file.name, text, 'Dropped Local File', handle);
+      for (const item of items) {
+        if (item.kind !== 'file') continue;
+        const handle = await item.getAsFileSystemHandle();
+        if (handle && handle.kind === 'file') {
+          const file = await handle.getFile();
+          const text = await file.text();
+          loadedEntries.push({
+            id: makeFileId(file.name, null),
+            name: file.name,
+            content: text,
+            sourceLabel: 'Dropped Local File',
+            handle,
+            nativePath: null
+          });
+        }
+      }
+      if (loadedEntries.length > 0) {
+        openOrUpdateFiles(loadedEntries, {
+          activateId: loadedEntries[0].id,
+          replaceCleanInitialDemo: true,
+          showSidebar: true
+        });
         return;
       }
     } catch (_) {
@@ -652,10 +1024,24 @@ editorDropzone.addEventListener('drop', async (e) => {
     }
   }
 
-  const file = e.dataTransfer?.files?.[0];
-  if (file) {
+  const files = Array.from(e.dataTransfer?.files || []);
+  for (const file of files) {
     const text = await file.text();
-    setDocument(file.name, text, 'Dropped Local File', null);
+    loadedEntries.push({
+      id: makeFileId(file.name, null),
+      name: file.name,
+      content: text,
+      sourceLabel: 'Dropped Local File',
+      handle: null,
+      nativePath: null
+    });
+  }
+  if (loadedEntries.length > 0) {
+    openOrUpdateFiles(loadedEntries, {
+      activateId: loadedEntries[0].id,
+      replaceCleanInitialDemo: true,
+      showSidebar: true
+    });
   }
 });
 
@@ -1055,33 +1441,89 @@ splitter.addEventListener('keydown', (e) => {
 // --- Expose Native macOS App Bridge on window.markdownStudio ---
 window.markdownStudio = {
   loadNativeFile({ name, path, content, sourceLabel = 'macOS Native File' }) {
-    setDocument(name, content, sourceLabel, null, path);
+    const id = makeFileId(name, path);
+    openOrUpdateFiles(
+      [
+        {
+          id,
+          name,
+          content,
+          sourceLabel,
+          nativePath: path,
+          handle: null
+        }
+      ],
+      {
+        activateId: id,
+        replaceCleanInitialDemo: true,
+        showSidebar: true
+      }
+    );
+  },
+  loadNativeFiles({ files, activatePath = null, sourceLabel = 'macOS Native File' }) {
+    if (!Array.isArray(files) || files.length === 0) return;
+    const entries = files.map((file) => ({
+      id: makeFileId(file.name, file.path),
+      name: file.name,
+      content: typeof file.content === 'string' ? file.content : null,
+      sourceLabel: file.sourceLabel || sourceLabel,
+      nativePath: file.path,
+      handle: null
+    }));
+    const targetEntry =
+      (activatePath && entries.find((e) => e.nativePath === activatePath)) || entries[0];
+    openOrUpdateFiles(entries, {
+      activateId: targetEntry?.id || null,
+      replaceCleanInitialDemo: true,
+      showSidebar: true
+    });
   },
   loadNativeFolder({ folderName, files, autoSelectFirst = true }) {
+    if (!Array.isArray(files) || files.length === 0) return;
     const entries = files.map((file) => ({
+      id: makeFileId(file.name, file.path),
       name: file.name,
+      content: typeof file.content === 'string' ? file.content : null,
+      sourceLabel: `Folder: ${folderName}`,
       nativePath: file.path,
-      handle: null,
-      loadText: async () => ''
+      handle: null
     }));
-    populateFileSidebar(entries, `Folder: ${folderName}`, autoSelectFirst);
+    openOrUpdateFiles(entries, {
+      activateId: autoSelectFirst ? entries[0]?.id : activeFileId,
+      replaceCleanInitialDemo: true,
+      showSidebar: true
+    });
   },
   didSaveNativeFile({ name, path }) {
+    const activeEntry = openFiles.find((f) => f.id === activeFileId);
+    const newId = makeFileId(name, path);
+    if (activeEntry) {
+      activeEntry.id = newId;
+      activeEntry.name = name;
+      activeEntry.nativePath = path;
+      activeEntry.sourceLabel = 'Saved to disk (macOS)';
+      activeEntry.isDirty = false;
+      activeEntry.isInitialDemo = false;
+      activeFileId = newId;
+    }
     currentFileName = name;
     currentNativeFilePath = path;
     filenameBadge.textContent = name;
     fileSourceType.textContent = 'Saved to disk (macOS)';
     setDirty(false);
+    renderOpenFilesSidebar();
     saveLastOpenedToStorage(name, editor.value, 'Saved to disk (macOS)', path);
+    saveOpenFilesSessionToStorage();
+    notifyNativeOpenFiles();
   },
   triggerSave(forceSaveAs = false) {
     saveCurrentFile(forceSaveAs);
   },
   newDocument() {
-    setDocument('untitled.md', '# Untitled Document\n\n', 'New Document', null, null);
+    createNewUntitledDocument();
   },
   resetDemo() {
-    setDocument('welcome.md', SAMPLE_MARKDOWN, 'Built-in Demo', null, null);
+    setDocument('welcome.md', SAMPLE_MARKDOWN, 'Built-in Demo', null, null, false);
   },
   setPaneMode(mode) {
     setMinimizedPane(mode);
@@ -1101,18 +1543,27 @@ window.markdownStudio = {
   }
 };
 
-// --- Initialize App (Restore Last Opened File or Default Demo) ---
+// --- Initialize App (Restore Open Files Session, Last Opened File, or Default Demo) ---
 initMermaidTheme();
-const lastOpened = loadLastOpenedFromStorage();
-if (lastOpened) {
-  setDocument(
-    lastOpened.name,
-    lastOpened.content,
-    lastOpened.sourceLabel || 'Restored Last File',
-    null,
-    lastOpened.nativePath || null
-  );
+const savedSession = loadOpenFilesSessionFromStorage();
+if (savedSession && savedSession.files.length > 0) {
+  openOrUpdateFiles(savedSession.files, {
+    activateId: savedSession.activeFileId || savedSession.files[0].id,
+    showSidebar: true
+  });
 } else {
-  setDocument('welcome.md', SAMPLE_MARKDOWN, 'Built-in Demo', null);
+  const lastOpened = loadLastOpenedFromStorage();
+  if (lastOpened) {
+    setDocument(
+      lastOpened.name,
+      lastOpened.content,
+      lastOpened.sourceLabel || 'Restored Last File',
+      null,
+      lastOpened.nativePath || null,
+      false
+    );
+  } else {
+    setDocument('welcome.md', SAMPLE_MARKDOWN, 'Built-in Demo', null, null, true);
+  }
 }
 sendNativeMessage('appReady');

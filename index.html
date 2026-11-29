@@ -50,7 +50,7 @@
       </button>
 
       <!-- Fallback hidden file inputs -->
-      <input type="file" id="file-input" accept=".md,.markdown,.txt,.mdx" hidden>
+      <input type="file" id="file-input" accept=".md,.markdown,.txt,.mdx" multiple hidden>
       <input type="file" id="folder-input" webkitdirectory directory multiple hidden>
     </div>
 
@@ -172,15 +172,26 @@
 
   <main class="workspace" id="workspace">
     <!-- Translucent macOS Finder-Style Source List Sidebar -->
-    <aside id="file-sidebar" class="file-sidebar" hidden aria-label="Local Markdown files">
+    <aside id="file-sidebar" class="file-sidebar" aria-label="Open Markdown files">
       <div class="sidebar-header">
-        <h2>Workspace</h2>
-        <button type="button" id="btn-close-sidebar" class="btn-pane-toggle" aria-label="Hide file sidebar" title="Hide Sidebar">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
+        <div class="sidebar-title-group">
+          <h2>Open Files</h2>
+          <span id="open-files-count" class="sidebar-count-badge">1</span>
+        </div>
+        <div class="sidebar-header-actions">
+          <button type="button" id="btn-new-file-sidebar" class="btn-pane-toggle" aria-label="New Markdown file" title="New Document (⌘N)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </button>
+          <button type="button" id="btn-close-sidebar" class="btn-pane-toggle" aria-label="Hide file sidebar" title="Hide Sidebar">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
       </div>
       <ul id="file-list" class="file-list"></ul>
     </aside>
